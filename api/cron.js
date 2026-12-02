@@ -42,9 +42,8 @@ async function resumen(cfg){const to=process.env.OWNER_EMAIL,hoy=new Date().toLo
   await enviar(to,"Resumen del operador",`Buenos días:\n\nEsperan tu visto bueno: ${c.pend}\nCorreos enviados en 24 h: ${c.env}\nProspectos nuevos: ${c.nue}\nRespuestas recibidas: ${rs.length}${rs.length?"\n\n"+rs.map(r=>"· "+r.texto).join("\n"):""}${process.env.APP_URL?"\n\nRevisa la bandeja: "+process.env.APP_URL:""}`);
   await sql("insert into config(k,v) values('resumen',$1) on conflict(k) do update set v=excluded.v",[hoy])}
 async function buscar(f,vivo,out){
-  await sql("update fuentes set ultima=now() where id=$1",[f.id]);
   const a=await gj(`Propón hasta 6 negocios reales y activos que conozcas para esta búsqueda: "${f.texto}". Incluye solo datos de los que estés seguro; si dudas de un dato, déjalo vacío. No inventes nombres ni correos. Devuelve SOLO un array JSON de objetos con las claves empresa, contacto, cargo, ciudad, email, nota (una frase con un dato verificable del negocio).`,0);
-  if(!Array.isArray(a)){out.motivos.push("Radar: Gemini no devolvió una lista");return}let n=0;
+  if(!Array.isArray(a)){out.motivos.push("Radar: Gemini no devolvió una lista");return}await sql("update fuentes set ultima=now() where id=$1",[f.id]);let n=0;
   for(const x of a.slice(0,8)){if(!x||!x.empresa)continue;const em=String(x.email||"").trim().toLowerCase(),s=v=>v?String(v).slice(0,200):null;
     const[p]=await sql("insert into prospectos(empresa,contacto,cargo,ciudad,email,nota,origen) values($1,$2,$3,$4,$5,$6,$7) on conflict do nothing returning *",[s(x.empresa),s(x.contacto),s(x.cargo),s(x.ciudad),EM.test(em)?em:null,s(x.nota),f.tipo]);
     if(!p)continue;n++;out.nuevos++;if(p.email&&vivo()){try{await redactar(p,"Correo inicial");out.borradores++}catch(e){out.errores.push(e.message)}}}
