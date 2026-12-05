@@ -25,7 +25,7 @@ async function mandar(b){await enviar(b.email,b.asunto,b.cuerpo);
 async function permitido(email){const[c]=await sql(`select ${TD} d,(select count(*) from bandeja b join prospectos p on p.id=b.prospecto_id where b.estado='enviado' and b.enviado>now()-interval '7 days' and lower(split_part(p.email,'@',2))=$1) w`,[email.split("@")[1].toLowerCase()]);return +c.d<80&&+c.w<12}
 async function revisarRespuestas(out){
   const ps=await sql("select id,email,empresa,contacto,cargo,ciudad,nota from prospectos where email is not null and ultimo is not null and etapa in('Contactado','Detectado','Respondió') order by ultimo desc limit 40");
-  if(!ps.length){out.motivos.push("Respuestas: ningún prospecto con email y ya contactado");return}const ms=await respuestas(ps.map(p=>p.email));if(!ms){out.motivos.push("Respuestas: faltan variables de Google en Vercel (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN)");return}
+  if(!ps.length)return;const ms=await respuestas(ps.map(p=>p.email));if(!ms)return;
   const vistos=new Set((await sql("select id from leidos")).map(x=>x.id));
   for(const m of ms){if(vistos.has(m.id))continue;const p=ps.find(x=>x.email.toLowerCase()===m.de);if(!p)continue;
     const c=await gj(`Clasifica esta respuesta a un correo comercial. Asunto: ${m.asunto}\nTexto: ${m.texto}\nDevuelve SOLO JSON {"t":"interes"|"baja"|"rechazo"|"automatica"|"otro","r":"resumen de máximo 12 palabras"}`);
@@ -41,34 +41,39 @@ async function resumen(cfg){const to=process.env.OWNER_EMAIL,hoy=new Date().toLo
   if(!(+c.pend||+c.env||+c.nue||rs.length))return;
   await enviar(to,"Resumen del operador",`Buenos días:\n\nEsperan tu visto bueno: ${c.pend}\nCorreos enviados en 24 h: ${c.env}\nProspectos nuevos: ${c.nue}\nRespuestas recibidas: ${rs.length}${rs.length?"\n\n"+rs.map(r=>"· "+r.texto).join("\n"):""}${process.env.APP_URL?"\n\nRevisa la bandeja: "+process.env.APP_URL:""}`);
   await sql("insert into config(k,v) values('resumen',$1) on conflict(k) do update set v=excluded.v",[hoy])}
-async function buscar(f,vivo,out){
-  const a=await gj(`Propón hasta 6 negocios reales y activos que conozcas para esta búsqueda: "${f.texto}". Incluye solo datos de los que estés seguro; si dudas de un dato, déjalo vacío. No inventes nombres ni correos. Devuelve SOLO un array JSON de objetos con las claves empresa, contacto, cargo, ciudad, email, nota (una frase con un dato verificable del negocio).`,0);
-  if(!Array.isArray(a)){out.motivos.push("Radar: Gemini no devolvió una lista");return}await sql("update fuentes set ultima=now() where id=$1",[f.id]);let n=0;
+// Correo publicado en la web del negocio (Bright Data, vía /api/correos)
+async function correoWeb(web,ms,out){try{const r=await fetch(base()+"/api/correos",{method:"POST",headers:{"Content-Type":"application/json","x-app-token":process.env.APP_TOKEN||""},body:JSON.stringify({web}),signal:AbortSignal.timeout(ms)});
+  const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.message||"respondió "+r.status);return j.email||""}catch(e){out.errores.push("Bright Data ("+String(web).slice(0,80)+"): "+e.message);return""}}
+async function buscar(f,vivo,out,t0){
+  await sql("update fuentes set ultima=now() where id=$1",[f.id]);
+  const a=await gj(`Busca en Google hasta 6 negocios reales y activos para esta búsqueda: "${f.texto}". Incluye solo datos que figuren publicados en sus páginas; si un dato no aparece, déjalo vacío. No inventes nombres ni correos. Devuelve SOLO un array JSON de objetos con las claves empresa, contacto, cargo, ciudad, email, web (dirección de su página oficial, vacía si no la sabes), nota (una frase con un dato verificable del negocio).`,1);
+  if(!Array.isArray(a))return;let n=0;
+  // En paralelo y con límite de tiempo, para que quede margen para redactar
+  const ms=32000-(Date.now()-t0);
+  if(ms>4000)await Promise.all(a.slice(0,8).map(async x=>{if(!x||!x.web)return;const h=await correoWeb(x.web,ms,out);if(h)x.email=h}));
   for(const x of a.slice(0,8)){if(!x||!x.empresa)continue;const em=String(x.email||"").trim().toLowerCase(),s=v=>v?String(v).slice(0,200):null;
     const[p]=await sql("insert into prospectos(empresa,contacto,cargo,ciudad,email,nota,origen) values($1,$2,$3,$4,$5,$6,$7) on conflict do nothing returning *",[s(x.empresa),s(x.contacto),s(x.cargo),s(x.ciudad),EM.test(em)?em:null,s(x.nota),f.tipo]);
     if(!p)continue;n++;out.nuevos++;if(p.email&&vivo()){try{await redactar(p,"Correo inicial");out.borradores++}catch(e){out.errores.push(e.message)}}}
-  out.motivos.push(`Radar «${f.texto}»: Gemini devolvió ${a.length}, nuevos ${n}, ya existentes o sin nombre ${a.length-n}`);await sql("update fuentes set hallazgos=hallazgos+$1 where id=$2",[n,f.id]);await sql("insert into registro(texto) values($1)",[`Radar (automático): ${n} prospectos nuevos de «${f.texto}»`])}
-async function grabar(out,h){const t=`Cron ${h} h: respuestas ${out.respuestas}, enviados ${out.enviados}, borradores ${out.borradores}, nuevos ${out.nuevos}. ${out.motivos.join(" | ")}${out.errores.length?" | Errores: "+out.errores.join("; "):""}`.slice(0,900);console.log(t);try{await sql("insert into registro(texto) values($1)",[t])}catch(e){}}
+  await sql("update fuentes set hallazgos=hallazgos+$1 where id=$2",[n,f.id]);await sql("insert into registro(texto) values($1)",[`Radar (automático): ${n} prospectos nuevos de «${f.texto}»`])}
 module.exports=async(req,res)=>{
   const a=req.headers.authorization||"";
   if(!((process.env.CRON_SECRET&&a==="Bearer "+process.env.CRON_SECRET)||(process.env.APP_TOKEN&&req.headers["x-app-token"]===process.env.APP_TOKEN)))return res.status(401).json({error:"No autorizado"});
-  const t0=Date.now(),vivo=()=>Date.now()-t0<40000,out={respuestas:0,enviados:0,borradores:0,nuevos:0,errores:[],motivos:[]};
+  const t0=Date.now(),vivo=()=>Date.now()-t0<40000,out={respuestas:0,enviados:0,borradores:0,nuevos:0,errores:[]};
   try{
     await sqlb(SCHEMA);
     const cfg=Object.fromEntries((await sql("select k,v from config")).map(x=>[x.k,x.v]));
-    if(cfg.pausa==="1"){await sql("insert into registro(texto) values($1)",["Cron: en pausa, no hizo nada"]);return res.json({pausa:true})}
+    if(cfg.pausa==="1")return res.json({pausa:true});
     const h=+new Date().toLocaleString("en-GB",{timeZone:"Europe/Madrid",hour:"numeric",hour12:false});
-    if(!(h>=9&&h<19))out.motivos.push(`Fuera de horario (${h} h en Madrid): sin envíos ni resumen`);
     try{await revisarRespuestas(out)}catch(e){out.errores.push(e.message)}
     if(h>=9&&h<19){
-      const q=await sql("select b.*,p.email from bandeja b join prospectos p on p.id=b.prospecto_id where p.etapa<>'Baja' and p.email is not null and (b.estado='aprobado' or ($1::text='aut' and b.estado='pendiente' and b.tipo in('Seguimiento','Último aviso'))) order by b.id limit 10",[cfg.modo||"man"]);out.motivos.push(`Envíos: ${q.length} en cola (modo ${cfg.modo||"man"})`);
-      for(const b of q){if(!vivo()||!(await permitido(b.email))){out.motivos.push("Envíos: límite diario o por dominio alcanzado");break}
+      const q=await sql("select b.*,p.email from bandeja b join prospectos p on p.id=b.prospecto_id where p.etapa<>'Baja' and p.email is not null and (b.estado='aprobado' or ($1::text='aut' and b.estado='pendiente' and b.tipo in('Seguimiento','Último aviso'))) order by b.id limit 10",[cfg.modo||"man"]);
+      for(const b of q){if(!vivo()||!(await permitido(b.email)))break;
         try{await mandar(b);out.enviados++;await sql("insert into registro(texto) values($1)",["Enviado a "+b.email+(b.estado==="aprobado"?"":" (automático)")])}catch(e){out.errores.push(e.message);break}}}
     const seg=(await sql("select p.*,(select count(*) from bandeja b where b.prospecto_id=p.id and b.estado='enviado') n from prospectos p where p.etapa='Contactado' and p.email is not null and p.ultimo<now()-interval '3 days' and not exists(select 1 from bandeja b where b.prospecto_id=p.id and b.estado in('pendiente','pospuesto','aprobado')) limit 5")).filter(x=>+x.n<3);
-    out.motivos.push(`Seguimientos: ${seg.length} candidatos`);for(const p of seg){if(!vivo())break;try{await redactar(p,+p.n>1?"Último aviso":"Seguimiento");out.borradores++}catch(e){out.errores.push(e.message);break}}
+    for(const p of seg){if(!vivo())break;try{await redactar(p,+p.n>1?"Último aviso":"Seguimiento");out.borradores++}catch(e){out.errores.push(e.message);break}}
     const rea=await sql("select p.* from prospectos p where p.etapa='Contactado' and p.email is not null and p.ultimo<now()-interval '60 days' and not exists(select 1 from bandeja b where b.prospecto_id=p.id and (b.estado in('pendiente','pospuesto','aprobado') or b.tipo='Reactivación')) limit 3");
-    out.motivos.push(`Reactivación: ${rea.length} candidatos`);for(const p of rea){if(!vivo())break;try{await redactar(p,"Reactivación");out.borradores++}catch(e){out.errores.push(e.message);break}}
+    for(const p of rea){if(!vivo())break;try{await redactar(p,"Reactivación");out.borradores++}catch(e){out.errores.push(e.message);break}}
     if(h>=9&&h<19)try{await resumen(cfg)}catch(e){out.errores.push(e.message)}
     if(vivo()){const[f]=await sql("select * from fuentes where activa and tipo='Búsqueda web' and (ultima is null or ultima<now()-interval '12 hours') order by ultima nulls first limit 1");
-      if(f)try{await buscar(f,vivo,out)}catch(e){out.errores.push(e.message)}else{const[c]=await sql("select count(*) t,count(*) filter(where activa and tipo='Búsqueda web') w from fuentes");out.motivos.push(`Radar: sin fuente libre (${c.t} fuentes, ${c.w} de búsqueda web activas; cada una se revisa cada 12 h)`)}}
-    await grabar(out,h);res.json(out)}catch(e){try{await sql("insert into registro(texto) values($1)",["Cron falló: "+String(e.message).slice(0,300)])}catch(x){}res.status(500).json({error:e.message,...out})}};
+      if(f)try{await buscar(f,vivo,out,t0)}catch(e){out.errores.push(e.message)}}
+    res.json(out)}catch(e){res.status(500).json({error:e.message,...out})}};
