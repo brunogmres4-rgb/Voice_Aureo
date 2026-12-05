@@ -10,7 +10,7 @@ async function gj(p,web){if(!process.env.GEMINI_API_KEY)throw new Error("Falta G
   if(!r.ok)throw new Error("Gemini respondió "+r.status);const j=await r.json(),t=(((j.candidates||[])[0]||{}).content||{parts:[]}).parts.filter(x=>!x.thought).map(x=>x.text||"").join(""),m=t.match(/[\[{][\s\S]*[\]}]/);
   if(!m)throw new Error("Gemini devolvió un formato inesperado");try{return JSON.parse(m[0])}catch(e){throw new Error("Gemini devolvió un formato inesperado")}}
 async function redactar(p,tipo){
-  const o=await gj(`Eres Bruno, comercial que vende automatización con IA a pymes del sur de España (reserva online, recordatorios por WhatsApp, asistente que atiende llamadas, presupuestos y documentación automáticos). Escribe un correo en español, cercano y profesional, de ${tipo==="Correo inicial"?"primer contacto":tipo==="Seguimiento"?"seguimiento (el primero no tuvo respuesta; menciónalo sin presionar)":tipo==="Último aviso"?"cierre amable (último mensaje, sin presión)":tipo==="Reactivación"?"reactivación tras más de 60 días sin hablar: una pregunta sencilla o una idea basada solo en las notas, sin presión":"respuesta a alguien que mostró interés: propón una demostración de 20 minutos y pregunta qué día le encaja"}.
+  const o=await gj(`Eres Martina, comercial que vende automatización con IA a pymes del sur de España (reserva online, recordatorios por WhatsApp, asistente que atiende llamadas, presupuestos y documentación automáticos). Escribe un correo en español, cercano y profesional, de ${tipo==="Correo inicial"?"primer contacto":tipo==="Seguimiento"?"seguimiento (el primero no tuvo respuesta; menciónalo sin presionar)":tipo==="Último aviso"?"cierre amable (último mensaje, sin presión)":tipo==="Reactivación"?"reactivación tras más de 60 días sin hablar: una pregunta sencilla o una idea basada solo en las notas, sin presión":"respuesta a alguien que mostró interés: propón una demostración de 20 minutos y pregunta qué día le encaja"}.
 Datos del prospecto: empresa ${p.empresa}; contacto ${p.contacto||"desconocido"}; cargo ${p.cargo||"?"}; ciudad ${p.ciudad||"?"}; notas: ${p.nota||"ninguna"}.
 Reglas: usa SOLO estos datos, no inventes reseñas, cifras, noticias ni casos de éxito; máximo 110 palabras; una sola pregunta final; empieza con "Hola, Nombre:" (o "Hola:" si no hay nombre); termina con "Un saludo,\nMartina"; sin markdown.
 Devuelve SOLO JSON: {"a":"asunto breve","c":"cuerpo completo","e":["hasta 3 motivos de por qué este mensaje, basados en los datos"],"s":afinidad entera entre 40 y 99}`);
@@ -41,16 +41,16 @@ async function resumen(cfg){const to=process.env.OWNER_EMAIL,hoy=new Date().toLo
   if(!(+c.pend||+c.env||+c.nue||rs.length))return;
   await enviar(to,"Resumen del operador",`Buenos días:\n\nEsperan tu visto bueno: ${c.pend}\nCorreos enviados en 24 h: ${c.env}\nProspectos nuevos: ${c.nue}\nRespuestas recibidas: ${rs.length}${rs.length?"\n\n"+rs.map(r=>"· "+r.texto).join("\n"):""}${process.env.APP_URL?"\n\nRevisa la bandeja: "+process.env.APP_URL:""}`);
   await sql("insert into config(k,v) values('resumen',$1) on conflict(k) do update set v=excluded.v",[hoy])}
-// Correo publicado en la web del negocio (Bright Data, vía /api/correos)
-async function correoWeb(web,ms,out){try{const r=await fetch(base()+"/api/correos",{method:"POST",headers:{"Content-Type":"application/json","x-app-token":process.env.APP_TOKEN||""},body:JSON.stringify({web}),signal:AbortSignal.timeout(ms)});
-  const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.message||"respondió "+r.status);return j.email||""}catch(e){out.errores.push("Bright Data ("+String(web).slice(0,80)+"): "+e.message);return""}}
+// Correo publicado en Google (Bright Data, vía /api/correos)
+async function correoWeb(x,ms,out){try{const r=await fetch(base()+"/api/correos",{method:"POST",headers:{"Content-Type":"application/json","x-app-token":process.env.APP_TOKEN||""},body:JSON.stringify({empresa:x.empresa,ciudad:x.ciudad,web:x.web}),signal:AbortSignal.timeout(ms)});
+  const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.message||"respondió "+r.status);return j.email||""}catch(e){out.errores.push("Bright Data ("+String(x.empresa).slice(0,80)+"): "+e.message);return""}}
 async function buscar(f,vivo,out,t0){
   await sql("update fuentes set ultima=now() where id=$1",[f.id]);
   const a=await gj(`Busca en Google hasta 6 negocios reales y activos para esta búsqueda: "${f.texto}". Incluye solo datos que figuren publicados en sus páginas; si un dato no aparece, déjalo vacío. No inventes nombres ni correos. Devuelve SOLO un array JSON de objetos con las claves empresa, contacto, cargo, ciudad, email, web (dirección de su página oficial, vacía si no la sabes), nota (una frase con un dato verificable del negocio).`,1);
   if(!Array.isArray(a))return;let n=0;
   // En paralelo y con límite de tiempo, para que quede margen para redactar
   const ms=32000-(Date.now()-t0);
-  if(ms>4000)await Promise.all(a.slice(0,8).map(async x=>{if(!x||!x.web)return;const h=await correoWeb(x.web,ms,out);if(h)x.email=h}));
+  if(ms>4000)await Promise.all(a.slice(0,8).map(async x=>{if(!x||!x.empresa)return;const h=await correoWeb(x,ms,out);if(h)x.email=h}));
   for(const x of a.slice(0,8)){if(!x||!x.empresa)continue;const em=String(x.email||"").trim().toLowerCase(),s=v=>v?String(v).slice(0,200):null;
     const[p]=await sql("insert into prospectos(empresa,contacto,cargo,ciudad,email,nota,origen) values($1,$2,$3,$4,$5,$6,$7) on conflict do nothing returning *",[s(x.empresa),s(x.contacto),s(x.cargo),s(x.ciudad),EM.test(em)?em:null,s(x.nota),f.tipo]);
     if(!p)continue;n++;out.nuevos++;if(p.email&&vivo()){try{await redactar(p,"Correo inicial");out.borradores++}catch(e){out.errores.push(e.message)}}}
