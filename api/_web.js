@@ -1,5 +1,6 @@
+
 // Utilidades compartidas: búsqueda en Google vía Bright Data y lectura de la web de un negocio.
-// Variables: BRIGHTDATA_API_KEY, BRIGHTDATA_ZONE (zona SERP API)
+// Variables: BRIGHTDATA_API_KEY, BRIGHTDATA_ZONE (zona SERP API); BRIGHTDATA_URL (opcional, por defecto https://api.brightdata.com/request)
 const RE = /[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}/gi;
 const BASURA = /\.(png|jpe?g|gif|webp|svg|css|js)$|example\.|ejemplo|tudominio|dominio\.com|sentry|wixpress|^(no-?reply|privacy|privacidad|dpo|rgpd|abuse)@/i;
 const GRATIS = /@(gmail|hotmail|outlook|yahoo|telefonica|movistar)\./;
@@ -11,21 +12,47 @@ const llano = (t) => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g
 
 const hayBD = () => !!(process.env.BRIGHTDATA_API_KEY && process.env.BRIGHTDATA_ZONE);
 
-async function google(q) {
-  const r = await fetch("https://api.brightdata.com/request", {
+const ENDPOINT = () => process.env.BRIGHTDATA_URL || "https://api.brightdata.com/request";
+const vista = (t) => String(t || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 300);
+
+// Saca la lista "organic" de la respuesta de Bright Data. Acepta el JSON directo o envuelto en {body: ...}.
+// Devuelve un array (puede estar vacío) o null si la respuesta no es JSON legible.
+function extraer(txt) {
+  try {
+    let j = JSON.parse(txt);
+    if (j && j.body !== undefined) {
+      if (typeof j.body === "string") { try { j = JSON.parse(j.body); } catch { return null; } } else j = j.body;
+    }
+    if (!j || typeof j !== "object") return null;
+    return Array.isArray(j.organic) ? j.organic : [];
+  } catch { return null; }
+}
+
+async function pedir(cuerpo) {
+  const r = await fetch(ENDPOINT(), {
     method: "POST",
     headers: { Authorization: "Bearer " + process.env.BRIGHTDATA_API_KEY, "Content-Type": "application/json" },
-    body: JSON.stringify({ zone: process.env.BRIGHTDATA_ZONE, format: "raw",
-      url: "https://www.google.com/search?q=" + encodeURIComponent(q) + "&hl=es&gl=es&brd_json=1" }),
+    body: JSON.stringify({ zone: process.env.BRIGHTDATA_ZONE, ...cuerpo }),
     signal: AbortSignal.timeout(25000),
   });
   if (r.status === 401 || r.status === 403) throw new Error("Bright Data rechaza la clave o la zona");
-  const txt = await r.text(), vista = (t) => t.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 300);
-  if (!r.ok) throw new Error("Bright Data respondió " + r.status + ": " + vista(txt));
-  let j;
-  try { j = JSON.parse(txt); if (typeof j.body === "string") j = JSON.parse(j.body); }
-  catch { throw new Error("Bright Data no devolvió JSON (¿la zona es SERP API?). Bright Data dice: " + vista(txt)); }
-  return Array.isArray(j.organic) ? j.organic : [];
+  const txt = await r.text();
+  const info = [r.status, r.headers.get("x-brd-err-code"), r.headers.get("x-brd-err-msg") || r.headers.get("x-luminati-error")].filter(Boolean).join(" ");
+  return { ok: r.ok, txt, info };
+}
+
+// Búsqueda en Google. Primero con el formato documentado por Bright Data (json + parsed); si no sirve, con el antiguo (raw + brd_json)
+async function google(q) {
+  const u = "https://www.google.com/search?q=" + encodeURIComponent(q) + "&hl=es&gl=es";
+  const intentos = [{ url: u, format: "json", data_format: "parsed" }, { url: u + "&brd_json=1", format: "raw" }];
+  let fallo = "";
+  for (const cuerpo of intentos) {
+    const { ok, txt, info } = await pedir(cuerpo);
+    const org = ok ? extraer(txt) : null;
+    if (org) return org;
+    if (!fallo) fallo = ok ? "Bright Data no devolvió JSON (¿la zona es SERP API?). Bright Data dice [" + info + "]: " + (vista(txt) || "(respuesta vacía)") : "Bright Data respondió " + info + ": " + vista(txt);
+  }
+  throw new Error(fallo);
 }
 
 // Devuelve el dominio limpio de una dirección, o "" si no sirve como web de negocio
