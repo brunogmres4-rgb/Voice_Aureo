@@ -1,4 +1,3 @@
-
 // Utilidades compartidas: búsqueda en Google vía Bright Data y lectura de la web de un negocio.
 // Variables: BRIGHTDATA_API_KEY, BRIGHTDATA_ZONE (zona SERP API); BRIGHTDATA_URL (opcional, por defecto https://api.brightdata.com/request)
 const RE = /[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}/gi;
@@ -33,7 +32,7 @@ async function pedir(cuerpo) {
     method: "POST",
     headers: { Authorization: "Bearer " + process.env.BRIGHTDATA_API_KEY, "Content-Type": "application/json" },
     body: JSON.stringify({ zone: process.env.BRIGHTDATA_ZONE, ...cuerpo }),
-    signal: AbortSignal.timeout(25000),
+    signal: AbortSignal.timeout(12000),
   });
   if (r.status === 401 || r.status === 403) throw new Error("Bright Data rechaza la clave o la zona");
   const txt = await r.text();
@@ -74,7 +73,7 @@ async function desdeWeb(dominio, empresa) {
   const rutas = ["", "/contacto", "/contact", "/aviso-legal"];
   const paginas = await Promise.all(rutas.map(async (r) => {
     try {
-      const x = await fetch("https://" + dominio + r, { signal: AbortSignal.timeout(6000), redirect: "follow", headers: { "User-Agent": "Mozilla/5.0" } });
+      const x = await fetch("https://" + dominio + r, { signal: AbortSignal.timeout(5000), redirect: "follow", headers: { "User-Agent": "Mozilla/5.0" } });
       return x.ok ? { url: x.url, t: (await x.text()).slice(0, 400000).replace(/&#64;|\[at\]|\(at\)/gi, "@") } : null;
     } catch { return null; }
   }));
