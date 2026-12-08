@@ -13,6 +13,7 @@
 //   ZONA                zona de trabajo para las fuentes automáticas (por defecto Campo de Gibraltar y provincia de Cádiz)
 //   FUENTES_MAX         máximo de fuentes de búsqueda activas (por defecto 25)
 //   BRIGHTDATA_API_KEY/ZONE  opcionales: sin ellas solo se lee la web del negocio
+//   TICK_MS             presupuesto de tiempo de cada tick en ms (por defecto 22000; cron-job.org corta a los 30 s)
 //   STOCK_MIN           si hay menos prospectos listos para redactar que esto, el radar busca más a menudo (por defecto 4)
 // Con CRON_SECRET también vale /api/cron?s=CRON_SECRET (para planificadores que no permiten cabeceras)
 const{sql,sqlb,SCHEMA}=require("./_neon.js"),{respuestas}=require("./_leer.js"),{hallarCorreo}=require("./_web.js");
@@ -20,7 +21,7 @@ const num=(v,d)=>{const n=+v;return v!==undefined&&v!==""&&Number.isFinite(n)&&n
 const GM=process.env.GEMINI_MODEL||"gemini-3.5-flash-lite",OP=process.env.OPERADOR||"Bruno",
 MAX_ENVIOS=Math.floor(num(process.env.MAX_ENVIOS_TICK,2)),MAX_PEND=num(process.env.MAX_PENDIENTES,30),
 BUSQ_MIN=Math.round(num(process.env.BUSQUEDA_CADA_H,4)*60),RESP_MIN=num(process.env.RESPUESTAS_CADA_MIN,15),
-STOCK_MIN=num(process.env.STOCK_MIN,4),
+STOCK_MIN=num(process.env.STOCK_MIN,4),TICK=num(process.env.TICK_MS,22000),
 EM=/^[^\s@<>,;"']+@[^\s@<>,;"']+\.[^\s@<>,;"']+$/,
 BAJA="\n\n—\nSi prefieres no recibir más correos míos, responde BAJA y no volveré a escribirte.",
 TD="(select count(*) from bandeja where estado='enviado' and (enviado at time zone 'Europe/Madrid')::date=(now() at time zone 'Europe/Madrid')::date)";
@@ -41,7 +42,7 @@ const soltar=()=>sql("update config set v='0' where k='lock'").catch(()=>{});
 
 async function gj(p){if(!process.env.GEMINI_API_KEY)throw new Error("Falta GEMINI_API_KEY en Vercel");
   const b={contents:[{role:"user",parts:[{text:p}]}],generationConfig:{maxOutputTokens:4096,responseMimeType:"application/json"}};
-  const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${GM}:generateContent?key=${encodeURIComponent(process.env.GEMINI_API_KEY)}`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});
+  const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${GM}:generateContent?key=${encodeURIComponent(process.env.GEMINI_API_KEY)}`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b),signal:AbortSignal.timeout(12000)});
   if(!r.ok)throw new Error("Gemini respondió "+r.status);const j=await r.json(),t=(((j.candidates||[])[0]||{}).content||{parts:[]}).parts.filter(x=>!x.thought).map(x=>x.text||"").join(""),m=t.match(/[\[{][\s\S]*[\]}]/);
   if(!m)throw new Error("Gemini devolvió un formato inesperado");try{return JSON.parse(m[0])}catch(e){throw new Error("Gemini devolvió un formato inesperado")}}
 async function redactar(p,tipo){
@@ -90,7 +91,7 @@ async function buscar(f,out,t0){
   const a=await gj(`Búsqueda: «${f.texto}». Nombra hasta 6 negocios reales de esa zona y sector que conozcas. No inventes nombres; si no conoces suficientes, devuelve menos. Evita estos, que ya tengo: ${ya||"ninguno"}. NO des correos electrónicos. Pon la web oficial solo si la sabes; si no, vacía. En "nota" escribe solo el tipo de negocio y su servicio principal, sin cifras, opiniones ni noticias.
 Devuelve SOLO un array JSON de objetos con las claves empresa, contacto, cargo, ciudad, web, nota.`);
   if(!Array.isArray(a))return;const xs=a.filter(x=>x&&x.empresa).slice(0,8);let n=0;
-  const ms=Math.max(5000,Math.min(32000-(Date.now()-t0),30000));
+  const ms=Math.max(4000,Math.min(TICK-(Date.now()-t0)-3000,14000));
   const hall=await Promise.all(xs.map(x=>correoWeb(x,ms,out)));
   for(let k=0;k<xs.length;k++){const x=xs[k],em=String(hall[k]||"").trim().toLowerCase(),s=v=>v?String(v).slice(0,200):null;
     const[p]=await sql("insert into prospectos(empresa,contacto,cargo,ciudad,email,nota,origen,web) values($1,$2,$3,$4,$5,$6,$7,$8) on conflict do nothing returning *",[s(x.empresa),s(x.contacto),s(x.cargo),s(x.ciudad),EM.test(em)?em:null,s(x.nota),f.tipo,s(x.web)]);
@@ -124,7 +125,7 @@ module.exports=async(req,res)=>{
   if(!((process.env.CRON_SECRET&&(a==="Bearer "+process.env.CRON_SECRET||qs===process.env.CRON_SECRET))||(process.env.APP_TOKEN&&req.headers["x-app-token"]===process.env.APP_TOKEN)))return res.status(401).json({error:"No autorizado"});
   // Ventana de trabajo (hora de Madrid): fuera de ella el tick no hace nada. Útil con disparadores 24 h como UptimeRobot.
   {const h0=horaMadrid(),ini=num(process.env.VENTANA_INI,8),fin=num(process.env.VENTANA_FIN,20);if(h0<ini||h0>=fin)return res.json({fuera:true})}
-  const t0=Date.now(),vivo=()=>Date.now()-t0<40000,out={respuestas:0,enviados:0,borradores:0,nuevos:0,errores:[]};
+  const t0=Date.now(),vivo=()=>Date.now()-t0<TICK,resta=()=>TICK-(Date.now()-t0),out={respuestas:0,enviados:0,borradores:0,nuevos:0,errores:[]};
   let tengo=false;
   try{
     await sqlb(SCHEMA);
@@ -161,8 +162,8 @@ module.exports=async(req,res)=>{
     for(const p of await sql("select p.* from prospectos p where p.etapa='Contactado' and p.email is not null and p.ultimo<now()-interval '60 days' and not exists(select 1 from bandeja b where b.prospecto_id=p.id and (b.estado in('pendiente','pospuesto','aprobado') or b.tipo='Reactivación')) limit 1")){
       if(!cupo())break;try{await redactar(p,"Reactivación");out.borradores++}catch(e){out.errores.push(e.message);break}}
     // 3d) Buscar correo a prospectos que no lo tienen (máx. 3 intentos cada uno)
-    if(vivo()){const sc=await sql("select * from prospectos where etapa='Detectado' and email is null and intentos<3 order by intentos,id limit 2");
-      await Promise.all(sc.map(async p=>{const h2=await correoWeb(p,15000,out);if(h2===null)return; // la búsqueda falló (p. ej. Bright Data mal configurado): no cuenta como intento
+    if(resta()>10000){const sc=await sql("select * from prospectos where etapa='Detectado' and email is null and intentos<3 order by intentos,id limit 2");
+      await Promise.all(sc.map(async p=>{const h2=await correoWeb(p,Math.min(15000,resta()-3000),out);if(h2===null)return; // la búsqueda falló (p. ej. Bright Data mal configurado): no cuenta como intento
         const em=String(h2||"").trim().toLowerCase();
         try{await sql("update prospectos set intentos=intentos+1,email=coalesce($1,email) where id=$2",[EM.test(em)?em:null,p.id])}
         catch(e){await sql("update prospectos set intentos=intentos+1 where id=$1",[p.id]).catch(()=>{})} // correo ya usado por otro prospecto
@@ -171,8 +172,8 @@ module.exports=async(req,res)=>{
     if(h>=9&&h<19)try{await resumen(cfg)}catch(e){out.errores.push(e.message)}
 
     // 4) Radar: una fuente por tick. Si hay poco stock de prospectos listos, busca más a menudo (cada 20 min por fuente)
-    if(vivo())try{await ampliarRadar(cfg)}catch(e){out.errores.push(e.message)}
-    if(vivo()){
+    if(resta()>9000)try{await ampliarRadar(cfg)}catch(e){out.errores.push(e.message)}
+    if(resta()>9000){
       const stock=+(await sql("select count(*) n from prospectos p where etapa='Detectado' and email is not null and not exists(select 1 from bandeja b where b.prospecto_id=p.id)"))[0].n;
       const min=stock<STOCK_MIN&&pend<MAX_PEND?20:BUSQ_MIN;
       const[f]=await sql("select * from fuentes where activa and tipo='Búsqueda web' and (ultima is null or ultima<now()-make_interval(mins=>$1::int)) order by ultima nulls first limit 1",[min]);
