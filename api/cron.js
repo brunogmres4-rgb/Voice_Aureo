@@ -78,9 +78,9 @@ async function resumen(cfg){const to=process.env.OWNER_EMAIL,hoy=new Date().toLo
   if(!(+c.pend||+c.env||+c.nue||rs.length))return;
   await enviar(to,"Resumen del operador",`Buenos días:\n\nEsperan tu visto bueno: ${c.pend}\nCorreos enviados en 24 h: ${c.env}\nProspectos nuevos: ${c.nue}\nRespuestas recibidas: ${rs.length}${rs.length?"\n\n"+rs.map(r=>"· "+r.texto).join("\n"):""}${process.env.APP_URL?"\n\nRevisa la bandeja: "+process.env.APP_URL:""}`);
   await setCfg("resumen",hoy)}
-// Busca el correo directamente (sin pasar por HTTP); nunca lanza: si falla, devuelve ""
+// Busca el correo directamente (sin pasar por HTTP); nunca lanza. Devuelve "" si no hay correo y null si la búsqueda falló
 async function correoWeb(x,ms,out){try{const h=await Promise.race([hallarCorreo(x.empresa,x.ciudad,x.web),new Promise((_,no)=>setTimeout(()=>no(new Error("tardó demasiado")),ms))]);return h&&h.email||""}
-  catch(e){out.errores.push("Correo ("+String(x.empresa).slice(0,80)+"): "+e.message);return""}}
+  catch(e){out.errores.push("Correo ("+String(x.empresa).slice(0,80)+"): "+e.message);return null}}
 
 // Radar: Gemini propone negocios de memoria (sin buscador); Bright Data intenta completar el correo.
 // Nadie se descarta por no encontrar correo: entra igualmente y el paso 3d lo reintenta.
@@ -162,7 +162,8 @@ module.exports=async(req,res)=>{
       if(!cupo())break;try{await redactar(p,"Reactivación");out.borradores++}catch(e){out.errores.push(e.message);break}}
     // 3d) Buscar correo a prospectos que no lo tienen (máx. 3 intentos cada uno)
     if(vivo()){const sc=await sql("select * from prospectos where etapa='Detectado' and email is null and intentos<3 order by intentos,id limit 2");
-      await Promise.all(sc.map(async p=>{const h2=await correoWeb(p,15000,out),em=String(h2||"").trim().toLowerCase();
+      await Promise.all(sc.map(async p=>{const h2=await correoWeb(p,15000,out);if(h2===null)return; // la búsqueda falló (p. ej. Bright Data mal configurado): no cuenta como intento
+        const em=String(h2||"").trim().toLowerCase();
         try{await sql("update prospectos set intentos=intentos+1,email=coalesce($1,email) where id=$2",[EM.test(em)?em:null,p.id])}
         catch(e){await sql("update prospectos set intentos=intentos+1 where id=$1",[p.id]).catch(()=>{})} // correo ya usado por otro prospecto
       }))}
