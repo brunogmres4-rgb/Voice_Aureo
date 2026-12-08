@@ -20,8 +20,12 @@ async function google(q) {
     signal: AbortSignal.timeout(25000),
   });
   if (r.status === 401 || r.status === 403) throw new Error("Bright Data rechaza la clave o la zona");
-  if (!r.ok) throw new Error("Bright Data respondió " + r.status);
-  try { return (await r.json()).organic || []; } catch { throw new Error("Bright Data no devolvió resultados legibles (¿la zona es SERP API?)"); }
+  const txt = await r.text();
+  if (!r.ok) throw new Error("Bright Data respondió " + r.status + ": " + txt.slice(0, 120).replace(/\s+/g, " "));
+  let j;
+  try { j = JSON.parse(txt); if (typeof j.body === "string") j = JSON.parse(j.body); }
+  catch { throw new Error("Bright Data no devolvió JSON (¿la zona es SERP API?). Empieza por: " + txt.slice(0, 100).replace(/\s+/g, " ")); }
+  return Array.isArray(j.organic) ? j.organic : [];
 }
 
 // Devuelve el dominio limpio de una dirección, o "" si no sirve como web de negocio
